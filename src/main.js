@@ -19,7 +19,7 @@ class ModuleInstance extends InstanceBase {
 			recording: false, timecode: '', fps: '', cue_number: '', cue_label: '', show_name: '',
 			time_since_cue: '', ltc_status: '', show_phase: '', show_timer: '',
 			session_name: '', session_type: '', streaming: '0', ndi_sending: '0',
-			note_count: '0', next_curtain: '', source_health: 'off', disk_free: '',
+			note_count: '0', next_curtain: '', source_health: '', disk_free: '',
 			curtain_countdown: '', audio_silent_seconds: '0', tc_trigger_state: '',
 			main_list: 'auto', main_list_name: 'Auto',
 		}
@@ -85,7 +85,6 @@ class ModuleInstance extends InstanceBase {
 				label: 'Target host',
 				width: 8,
 				default: '127.0.0.1',
-				useVariables: true,
 			},
 			{
 				type: 'textinput',
@@ -143,7 +142,13 @@ class ModuleInstance extends InstanceBase {
 			return
 		}
 
-		this.updateStatus(InstanceStatus.Ok)
+		this.setOkStatus()
+	}
+
+	// OK, unless the feedback listener could not open its port.
+	setOkStatus() {
+		if (this.listenError) this.updateStatus(InstanceStatus.UnknownWarning, this.listenError)
+		else this.updateStatus(InstanceStatus.Ok)
 	}
 
 	refreshVariables() {
@@ -186,8 +191,8 @@ class ModuleInstance extends InstanceBase {
 	// Bind a UDP listener for state ShowRevue pushes back (/showrevue/state/*).
 	ensureListenSocket() {
 		const port = Number(this.config.feedbackPort)
-		if (!Number.isInteger(port) || port <= 0 || port > 65535) return
-		if (this.listenSocket && this.listenPort === port) return
+		const valid = Number.isInteger(port) && port > 0 && port <= 65535
+		if (valid && this.listenSocket && this.listenPort === port) return
 		if (this.listenSocket) {
 			try {
 				this.listenSocket.close()
@@ -195,10 +200,25 @@ class ModuleInstance extends InstanceBase {
 				// ignore
 			}
 			this.listenSocket = null
+			this.listenPort = null
 		}
+		// A blank or invalid port turns feedback off: the old listener is closed above.
+		this.listenError = ''
+		if (!valid) return
 		const sock = require('node:dgram').createSocket('udp4')
 		sock.on('error', (error) => {
 			this.log('error', `Feedback listener error: ${error.message}`)
+			try {
+				sock.close()
+			} catch {
+				// ignore
+			}
+			if (this.listenSocket === sock) {
+				this.listenSocket = null
+				this.listenPort = null
+			}
+			this.listenError = `Feedback port ${port} unavailable: ${error.message}`
+			this.updateStatus(InstanceStatus.UnknownWarning, this.listenError)
 		})
 		sock.on('message', (msg) => this.handleStateMessage(msg))
 		sock.bind(port, () => {
@@ -283,7 +303,7 @@ class ModuleInstance extends InstanceBase {
 			})
 		})
 			.then(() => {
-				this.updateStatus(InstanceStatus.Ok)
+				this.setOkStatus()
 				this.recordSentState({
 					lastCommand: summary,
 					...stateUpdate,
@@ -297,3 +317,4 @@ class ModuleInstance extends InstanceBase {
 }
 
 module.exports = ModuleInstance
+module.exports.UpgradeScripts = require('./upgrades')
